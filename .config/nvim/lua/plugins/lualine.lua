@@ -10,6 +10,9 @@ return {
       "snacks_dashboard",
       "lazy",
       "alpha",
+      "lua_dadbod",
+      "lua_dadbod_result",
+      "lua_dadbod_form",
     }
     -- remove navic from the statusline
     local navic = table.remove(opts.sections.lualine_c)
