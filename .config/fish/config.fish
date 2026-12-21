@@ -16,8 +16,8 @@ end
 
 if status is-interactive
     # Tmux setup
-    set -g fish_tmux_fixterm_with_256color tmux-256color
-    set -g fish_tmux_autostart true
+    # set -g fish_tmux_fixterm_with_256color tmux-256color
+    # set -g fish_tmux_autostart true
 
     # Tool initializations
     if type -q atuin
