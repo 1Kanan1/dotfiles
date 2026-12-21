@@ -1,0 +1,16 @@
+# Runtime sandbox profiles
+sandbox/
+
+# Antigravity CLI runtime data, caches, logs, conversations, and OAuth tokens
+antigravity-cli/*
+!antigravity-cli/settings.json
+
+# Config runtime / machine-specific state
+config/.migrated
+config/import_manifest.json
+config/node_modules/
+config/projects/
+
+# Python cache
+__pycache__/
+*.pyc
