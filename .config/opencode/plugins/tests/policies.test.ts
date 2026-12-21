@@ -161,10 +161,10 @@ for (const cmd of [
 }
 t("rm -rf /private/tmp/x is scratch", rm("rm -rf /private/tmp/x") === "allow", rm("rm -rf /private/tmp/x"))
 
-// Flag order and a glob of the root are guard.ts's job, not a prefix pattern's.
+// Flag order and a glob of the root are bash_guard.ts's job, not a prefix pattern's.
 for (const cmd of ["rm -fr /", "rm -r -f /", "rm --recursive --force /", "rm -rf /*"]) {
   const got = rm(cmd)
-  t(`${cmd} is guard.ts's job`, got !== "deny", got)
+  t(`${cmd} is bash_guard.ts's job`, got !== "deny", got)
 }
 t("rm -rf /usr is not caught by a prefix", rm("rm -rf /usr") !== "deny", rm("rm -rf /usr"))
 

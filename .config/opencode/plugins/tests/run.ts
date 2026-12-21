@@ -11,7 +11,14 @@ import { fileURLToPath } from "node:url"
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-const suites = ["boundary.test.ts", "hook-wiring.test.ts", "policies.test.ts", "snapshot.test.ts"]
+const suites = [
+  "bash_guard.test.ts",
+  "env_guard.test.ts",
+  "read_guard.test.ts",
+  "policies.test.ts",
+  "session_start.test.ts",
+  "snapshot.test.ts",
+]
 
 let failed = 0
 for (const suite of suites) {

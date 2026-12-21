@@ -1,530 +1,429 @@
 #!/usr/bin/env bun
 /**
- * Snapshot engine: before a recoverable destructive command runs, copy what it is
- * about to destroy into a restore store, so a mistake inside the boundary is
- * reversible.
+ * Snapshot hook ported from ~/.gemini/config/hooks/snapshot.py.
  *
- * Separate from guard.ts on purpose. This runs on the tool hook, after the
- * permission decision, and its failure mode is "nothing got copied" rather than
- * "a destructive command ran" -- so a bug here cannot take boundary enforcement
- * down with it. It shares only the parsing substrate and the git helpers.
- *
- * Fails open: any internal error returns no note, because a guardrail bug must
- * never lock the user out of the session.
+ * Before a destructive shell command or a file overwrite runs, copy the targets
+ * into ~/.cache/opencode-backups with a manifest. Prunes snapshots older than 14 days.
  */
-
 import {
   copyFileSync,
-  cpSync,
   existsSync,
+  globSync,
   lstatSync,
   mkdirSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
+  rmSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs"
-import { basename, dirname, join, normalize, sep } from "node:path"
+import { homedir } from "node:os"
+import { basename, dirname, join, normalize, relative, sep } from "node:path"
+import { spawnSync } from "node:child_process"
+import { resolveFrom, shlexSplit, splitSegments } from "./lib/shell.ts"
 
-import {
-  Denied,
-  Target,
-  BRANCH_CREATING,
-  commandIndex,
-  collectInlineWrites,
-  collectMutatingArgs,
-  collectRedirects,
-  DIRTY_GIT_OPS,
-  isDirectory,
-  isProtected,
-  isRootTarget,
-  lexists,
-  MUTATING_COMMANDS,
-  resolvePathFrom,
-  segments,
-  tokenize,
-} from "./lib/parse.ts"
-import { git, gitDirtyFiles, isRecoverableFromGit, resetCoverage } from "./lib/git.ts"
+const MAX_AGE_DAYS = 14
+const PRUNE_INTERVAL_SECS = 3600
+const MAX_FILE_BYTES = 50 * 1024 * 1024
+const MAX_TOTAL_BYTES = 200 * 1024 * 1024
+const MAX_FILES = 2000
+const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", ".venv", "target"])
+const REDIRECT_RE = /(?:^|[^<])(?:>>|>\||>)\s*(?:"([^"]+)"|'([^']+)'|([^\s>&|;]+))/g
+const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
 
-// ------------------------------------------------------------------ settings
-
-const envStr = (key: string, fallback: string) =>
-  process.env[`OPENCODE_${key}`] ?? process.env[`CODEX_${key}`] ?? fallback
-
-const envNum = (key: string, fallback: number) => {
-  const v = envStr(key, "")
-  if (v === "") return fallback
-  const n = Number(v)
-  return Number.isFinite(n) ? n : fallback
+export function backupRoot(): string {
+  const override = process.env.OPENCODE_BACKUP_ROOT
+  return normalize(override && override.trim() ? override : join(homedir(), ".cache", "opencode-backups"))
 }
 
-// The store lives in /private/tmp on purpose. It is ephemeral by design, which
-// removes the need for pruning, size caps, and any "store is full" warning --
-// the problem was solved by choosing a location, not by managing the volume.
-// Consequences worth knowing: macOS clears /tmp by access time at roughly three
-// days, not only at reboot, so retention is days rather than weeks. And /tmp is
-// world-readable (1777), so snapshot contents are readable by other local users.
-const BACKUP_ROOT = envStr("BACKUP_ROOT", "/private/tmp/opencode-backups")
-const MAX_COPY_BYTES = envNum("BACKUP_MAX_FILE", 50 * 1024 * 1024)
-const MAX_SNAPSHOT_BYTES = envNum("BACKUP_MAX_SNAPSHOT", 200 * 1024 * 1024)
-const MAX_FILES_PER_SNAPSHOT = envNum("BACKUP_MAX_FILES", 2000)
+function tokenize(cmd: string): string[] {
+  return shlexSplit(cmd) ?? cmd.split(/\s+/).filter(Boolean)
+}
 
-const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", ".astro", ".turbo", "target", ".venv"])
+function resolveTarget(raw: string, cwd: string): string {
+  let cleaned = raw.trim()
+  while (cleaned && (cleaned[0] === "'" || cleaned[0] === '"')) cleaned = cleaned.slice(1)
+  while (cleaned && (cleaned[cleaned.length - 1] === "'" || cleaned[cleaned.length - 1] === '"')) cleaned = cleaned.slice(0, -1)
+  return resolveFrom(cleaned, cwd)
+}
 
-const PROTECTED_EXCEPT = [BACKUP_ROOT]
-
-// ------------------------------------------------------------------ protection
-
-function isProtectedSnap(absPath: string): boolean {
-  for (const exc of PROTECTED_EXCEPT) {
-    if (absPath === exc || absPath.startsWith(exc + sep)) return false
+function expandTarget(raw: string, workdir: string): string[] {
+  const p = resolveTarget(raw, workdir)
+  if (/[?*[]/.test(p)) {
+    try {
+      const matches = globSync(p)
+      return matches.map((m) => normalize(m))
+    } catch {
+      return [p]
+    }
   }
-  return isProtected(absPath)
+  return [p]
 }
 
-// ------------------------------------------------------------------- targeting
+function lexists(p: string): boolean {
+  try {
+    lstatSync(p)
+    return true
+  } catch {
+    return false
+  }
+}
 
-/** Everything about to be destroyed, plus labels for the note. */
-export function collectTargets(command: string, cwd: string): { targets: Target[]; labels: string[] } {
-  const targets: Target[] = []
+function isDirectory(p: string): boolean {
+  try {
+    return statSync(p).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function isInsideBackupRoot(path: string): boolean {
+  const norm = normalize(path)
+  const root = backupRoot()
+  const roots = new Set([normalize(root)])
+  try {
+    roots.add(realpathSync(root))
+  } catch {
+    /* not created yet */
+  }
+  return [...roots].some((r) => norm === r || norm.startsWith(r + sep))
+}
+
+function logError(exc: unknown): void {
+  try {
+    const root = backupRoot()
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+    const stamp = new Date().toISOString().replace("T", " ").slice(0, 19)
+    writeFileSync(join(root, "errors.log"), `[${stamp}] ${exc instanceof Error ? exc.stack ?? exc.message : String(exc)}\n`, { flag: "a" })
+  } catch {
+    /* nothing to do */
+  }
+}
+
+function operandsOnly(args: string[]): string[] {
+  const out: string[] = []
+  let afterDash = false
+  for (const a of args) {
+    if (!afterDash && a === "--") {
+      afterDash = true
+      continue
+    }
+    if (afterDash || !a.startsWith("-")) out.push(a)
+  }
+  return out
+}
+
+function gitDirtyTargets(cwd: string, includeIgnored = false): string[] {
+  const top = spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], {
+    encoding: "utf8",
+    timeout: 3000,
+  })
+  if (top.status !== 0) return []
+  const repoRoot = top.stdout.trim()
+  const cmd = ["-C", repoRoot, "status", "--porcelain=v1", "-z"]
+  if (includeIgnored) cmd.push("--ignored")
+  const res = spawnSync("git", cmd, { encoding: "utf8", timeout: 3000 })
+  if (res.status !== 0) return []
+  const targets: string[] = []
+  const entries = res.stdout.split("\0")
+  let i = 0
+  while (i < entries.length) {
+    const entry = entries[i]
+    i++
+    if (entry.length <= 3) continue
+    const status = entry.slice(0, 2)
+    targets.push(normalize(join(repoRoot, entry.slice(3))))
+    if (status.includes("R") || status.includes("C")) i++
+  }
+  return targets
+}
+
+export function collectTargets(cmd: string, cwd: string): { targets: string[]; label: string } {
+  const targets: string[] = []
   const labels: string[] = []
   let workdir = cwd
 
-  for (const seg of segments(command)) {
-    const toks = tokenize(seg)
-    if (!toks.length) continue
-    const i = commandIndex(toks)
-    if (i >= toks.length) continue
-    const name = basename(toks[i])
-    const args = toks.slice(i + 1)
-
-    if (name === "cd") {
-      if (args.length) workdir = resolvePathFrom(args[0], workdir)
-      continue
-    }
-
-    if (name === "mv") {
-      // A move destroys the source's location and may overwrite the
-      // destination, so both sides are worth a restore point. A trailing
-      // directory is just a container (`mv file /tmp/`), and snapshotting
-      // /tmp would be absurd, so it is skipped.
-      const rest = args.filter((a) => !a.startsWith("-"))
-      const keep = rest.slice(0, -1)
-      const last = rest[rest.length - 1]
-      if (last && !isDirectory(resolvePathFrom(last, workdir))) keep.push(last)
-      targets.push(...keep.map((t) => ({ raw: t, cwd: workdir })))
-      labels.push("mv")
-      continue
-    }
-
-    if (["rm", "trash", "rimraf"].includes(name)) {
-      const flags = args.filter((a) => a.startsWith("-"))
-      const rest = args.filter((a) => !a.startsWith("-"))
-      if (name !== "rm") {
-        targets.push(...rest.map((t) => ({ raw: t, cwd: workdir })))
-        labels.push(name)
-        continue
+  for (const seg of splitSegments(cmd)) {
+    REDIRECT_RE.lastIndex = 0
+    for (const match of seg.matchAll(REDIRECT_RE)) {
+      const rawDest = match[1] ?? match[2] ?? match[3]
+      if (!rawDest || rawDest === "/dev/null") continue
+      const p = resolveTarget(rawDest, workdir)
+      if (lexists(p)) {
+        targets.push(p)
+        labels.push("redirect")
       }
-      if (flags.some((f) => /[rR]/.test(f))) {
-        for (const t of rest) {
-          if (isRootTarget(t)) {
-            throw new Denied(
-              `recursive delete of a root or home path is blocked (${t}). Use \`trash\` on a specific subdirectory instead.`,
-            )
+    }
+
+    let tokens = tokenize(seg)
+    while (tokens.length && ENV_ASSIGN_RE.test(tokens[0])) tokens = tokens.slice(1)
+    if (!tokens.length) continue
+    const prog = basename(tokens[0])
+    const args = tokens.slice(1)
+
+    if (prog === "cd" && args.length) {
+      workdir = resolveTarget(args[0], workdir)
+      continue
+    }
+
+    if (["rm", "trash", "rimraf"].includes(prog)) {
+      for (const a of operandsOnly(args)) targets.push(...expandTarget(a, workdir))
+      labels.push(prog)
+    } else if (prog === "mv") {
+      const operands = operandsOnly(args)
+      if (operands.length >= 2) {
+        const dst = resolveTarget(operands[operands.length - 1], workdir)
+        const dstIsDir = isDirectory(dst)
+        for (const src of operands.slice(0, -1)) {
+          for (const srcPath of expandTarget(src, workdir)) {
+            targets.push(srcPath)
+            if (dstIsDir) {
+              const overwritten = join(dst, basename(srcPath))
+              if (lexists(overwritten)) targets.push(overwritten)
+            }
           }
         }
-        targets.push(...rest.map((t) => ({ raw: t, cwd: workdir })))
-      } else {
-        // Every target must be checked and recorded. Taking only the first
-        // meant `rm a.txt b.txt` destroyed both files but snapshotted one.
-        for (const t of rest) {
-          if (isRootTarget(t)) throw new Denied(`forced delete of a root or home path is blocked (${t}).`)
-        }
-        targets.push(...rest.map((t) => ({ raw: t, cwd: workdir })))
+        if (lexists(dst) && !dstIsDir) targets.push(dst)
       }
-      labels.push("rm")
-      continue
-    }
-
-    if (name in MUTATING_COMMANDS) {
-      targets.push(...collectMutatingArgs(name, args, workdir).map((t) => ({ raw: t, cwd: workdir })))
-      labels.push(`${name} (in-place write)`)
-      continue
-    }
-
-    if (name === "find" && args.some((a) => /^-\w*delete/.test(a))) {
+      labels.push("mv")
+    } else if (prog === "find" && args.includes("-delete")) {
       const roots = args.filter((a) => !a.startsWith("-"))
-      targets.push({ raw: roots[0] ?? ".", cwd: workdir })
-      labels.push("find -delete")
-      continue
-    }
-
-    if (name === "git" && args.length) {
-      // `git -C <dir>` runs against <dir> and leaves the subcommand at args[2],
-      // so reading args[0] made `-C` the subcommand and the whole command
-      // invisible. Resolve it the way git does and use that directory for the
-      // targets and for the dirty set.
+      targets.push(resolveTarget(roots[0] ?? ".", workdir))
+      labels.push("find-delete")
+    } else if (prog === "git" && args.length) {
       let gitCwd = workdir
       let rest = args
-      while (rest[0] === "-C" && rest.length >= 2) {
-        gitCwd = resolvePathFrom(rest[1], gitCwd)
+      while (rest.length >= 2 && rest[0] === "-C") {
+        gitCwd = resolveTarget(rest[1], gitCwd)
         rest = rest.slice(2)
       }
-      const sub = basename(rest[0] ?? "")
-      const subargs = rest.slice(1)
-      if (!DIRTY_GIT_OPS.has(sub)) continue
-      if (sub === "reset" && !subargs.includes("--hard")) continue
-      if (sub === "stash" && !subargs.includes("drop")) continue
-      if (sub === "checkout" || sub === "restore" || sub === "switch") {
-        const dashdash = subargs.indexOf("--")
-        const pathArgs = (dashdash >= 0 ? subargs.slice(dashdash + 1) : subargs).filter((a) => !a.startsWith("-"))
-
-        if (dashdash >= 0) {
-          if (!pathArgs.length) continue
-          targets.push(...pathArgs.map((p) => ({ raw: p, cwd: gitCwd })))
-          labels.push(`git ${sub}`)
-          continue
-        }
-
-        // git restore has no safe form: every variant discards working-tree
-        // content, and a bare `git restore` discards all of it.
-        if (sub === "restore") {
-          if (pathArgs.length) targets.push(...pathArgs.map((p) => ({ raw: p, cwd: gitCwd })))
-          else targets.push({ raw: "__GIT_DIRTY__", cwd: gitCwd })
-          labels.push("git restore")
-          continue
-        }
-
-        // checkout/switch without `--` are branch operations and are safe --
-        // git refuses when a switch would drop local changes. The same syntax
-        // with a path (`git checkout .`, `git checkout file.txt`) discards
-        // work, and only git can tell those apart.
-        if (!pathArgs.length) continue
-        if (BRANCH_CREATING.some((f) => subargs.includes(f))) continue
-        if (pathArgs.every((a) => git(["rev-parse", "--verify", "--quiet", a], gitCwd) !== null)) continue
-
-        targets.push({ raw: "__GIT_DIRTY__", cwd: gitCwd })
-        labels.push(`git ${sub}`)
-        continue
+      if (!rest.length) continue
+      const sub = rest[0]
+      const subArgs = rest.slice(1)
+      const destructive =
+        (sub === "reset" && subArgs.includes("--hard")) ||
+        sub === "restore" ||
+        (sub === "checkout" && subArgs.includes("--")) ||
+        (sub === "clean" && subArgs.some((a) => a.startsWith("-") && a.includes("f")))
+      if (destructive) {
+        const includeIgnored = sub === "clean" && subArgs.some((a) => a.startsWith("-") && a.toLowerCase().includes("x"))
+        targets.push(...gitDirtyTargets(gitCwd, includeIgnored))
+        labels.push(`git-${sub}`)
       }
-      targets.push({ raw: "__GIT_DIRTY__", cwd: gitCwd })
-      labels.push(`git ${sub}`)
-      continue
-    }
-
-    // Name-independent writes: a redirect or an interpreter one-liner can clobber
-    // a file no matter which binary does it.
-    const writes = [...collectRedirects(seg, workdir), ...collectInlineWrites(seg, workdir)]
-    if (writes.length) {
-      targets.push(...writes.map((t) => ({ raw: t, cwd: workdir })))
-      labels.push("redirect/inline write")
     }
   }
 
-  return { targets, labels }
+  const uniqueLabels = [...new Set(labels)]
+  const label = uniqueLabels.join("-").slice(0, 40) || "cmd"
+  return { targets: [...new Set(targets)], label }
 }
 
-// ------------------------------------------------------------------- backups
-
-function copyInto(pairs: Target[], dest: string) {
-  const copied: string[] = []
-  const skipped: string[] = []
-  let total = 0
-  let recoverable = 0
-
-  for (const { raw, cwd } of pairs) {
-    const src = resolvePathFrom(raw, cwd)
-    if (!lexists(src)) {
-      skipped.push(`${raw} (missing)`)
-      continue
-    }
-    // Protected paths are NOT skipped here. Protection means "a destructive
-    // command may not destroy this" -- enforced by the deny in evaluate(). It
-    // never meant "never make a restore point", which left the agent's own
-    // config as the one file with no backup.
-    if (!lstatSync(src).isDirectory() && isRecoverableFromGit(src, cwd)) {
-      skipped.push(`${raw} (tracked and clean; git can restore it)`)
-      continue
-    }
+function pruneOldBackups(): void {
+  const root = backupRoot()
+  if (!existsSync(root)) return
+  const marker = join(root, ".last_prune")
+  const now = Date.now()
+  try {
+    const mtime = statSync(marker).mtimeMs
+    if (now - mtime < PRUNE_INTERVAL_SECS * 1000) return
+  } catch {
+    /* first run */
+  }
+  const cutoff = now - MAX_AGE_DAYS * 86400 * 1000
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.name === "errors.log" || entry.name === ".last_prune") continue
     try {
-      const st = lstatSync(src)
-      if (st.isSymbolicLink()) {
-        skipped.push(`${raw} (symlink)`)
-        continue
+      const full = join(root, entry.name)
+      if (lstatSync(full).mtimeMs < cutoff) {
+        if (entry.isDirectory()) rmSync(full, { recursive: true, force: true })
+        else unlinkSync(full)
       }
-      if (st.isDirectory()) {
-        if (SKIP_DIRS.has(basename(src.replace(/\/+$/, "")))) {
-          skipped.push(`${raw} (generated directory, nothing to preserve)`)
-          continue
-        }
-        const target = join(dest, `dir__${basename(src.replace(/\/+$/, ""))}`)
-        let count = 0
-        let budgetHit = false
-        let fileCap = false
-        const walk = (dir: string) => {
-          if (count >= MAX_FILES_PER_SNAPSHOT || total >= MAX_SNAPSHOT_BYTES) {
-            budgetHit = true
-            return
-          }
-          for (const entry of readdirSync(dir, { withFileTypes: true })) {
-            if (entry.isDirectory()) {
-              if (!SKIP_DIRS.has(entry.name)) walk(join(dir, entry.name))
-              continue
-            }
-            if (!entry.isFile()) continue
-            if (count >= MAX_FILES_PER_SNAPSHOT) {
-              fileCap = true
+    } catch {
+      /* ignore individual entries */
+    }
+  }
+  try {
+    writeFileSync(marker, "")
+  } catch {
+    /* ignore */
+  }
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0")
+}
+
+function dayStamp(d: Date): string {
+  return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`
+}
+
+function clockStamp(d: Date): string {
+  return `${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`
+}
+
+export function backupTargets(
+  targets: string[],
+  cwd: string,
+  label: string,
+  meta: Record<string, unknown> = {},
+): string | null {
+  const existing = targets.filter((t) => lexists(t) && !isInsideBackupRoot(t))
+  if (!existing.length) return null
+
+  pruneOldBackups()
+  const root = backupRoot()
+  const now = new Date()
+  const day = dayStamp(now)
+  const clock = clockStamp(now)
+  const stamp = `${day}-${clock}`
+  const project = basename(normalize(cwd) || "root").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 32) || "root"
+  const baseRoot = join(root, `${day}-${project}`, `${clock}-${process.pid}-${label}`)
+  let destRoot = baseRoot
+  for (let n = 1; existsSync(destRoot); n++) destRoot = `${baseRoot}-${n}`
+  const filesRoot = join(destRoot, "files")
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  mkdirSync(filesRoot, { recursive: true })
+
+  let totalBytes = 0
+  let totalFiles = 0
+  const copied: string[] = []
+  const skipped: { path?: string; reason?: string }[] = []
+  let truncated = false
+  let complete = false
+
+  const copyOne = (src: string, dst: string) => {
+    if (totalFiles >= MAX_FILES || totalBytes >= MAX_TOTAL_BYTES) {
+      truncated = true
+      return
+    }
+    mkdirSync(dirname(dst), { recursive: true })
+    if (lstatSync(src).isSymbolicLink()) {
+      if (lexists(dst)) unlinkSync(dst)
+      symlinkSync(readlinkSync(src), dst)
+      copied.push(src)
+      totalFiles++
+      return
+    }
+    const size = statSync(src).size
+    if (size > MAX_FILE_BYTES || totalBytes + size > MAX_TOTAL_BYTES) {
+      skipped.push({ path: src, reason: "size_limit" })
+      return
+    }
+    copyFileSync(src, dst)
+    copied.push(src)
+    totalBytes += size
+    totalFiles++
+  }
+
+  try {
+    for (const src of existing) {
+      if (totalFiles >= MAX_FILES || totalBytes >= MAX_TOTAL_BYTES) {
+        truncated = true
+        break
+      }
+      const rel = src.startsWith(cwd + sep) ? relative(cwd, src) : src.replace(/^\/+/, "")
+      const dst = join(filesRoot, rel)
+      try {
+        const st = lstatSync(src)
+        if (st.isDirectory() && !st.isSymbolicLink()) {
+          let count = 0
+          let budgetHit = false
+          let fileCap = false
+          const walk = (dir: string) => {
+            if (totalFiles >= MAX_FILES || totalBytes >= MAX_TOTAL_BYTES) {
+              budgetHit = true
               return
             }
-            const sp = join(dir, entry.name)
-            if (isRecoverableFromGit(sp, cwd)) {
-              recoverable++
-              continue
+            for (const entry of readdirSync(dir, { withFileTypes: true })) {
+              const full = join(dir, entry.name)
+              if (entry.isDirectory()) {
+                if (!SKIP_DIRS.has(entry.name)) walk(full)
+                continue
+              }
+              if (!entry.isFile()) continue
+              if (totalFiles >= MAX_FILES) {
+                fileCap = true
+                return
+              }
+              const size = statSync(full).size
+              if (size > MAX_FILE_BYTES || totalBytes + size > MAX_TOTAL_BYTES) {
+                budgetHit = true
+                continue
+              }
+              copyOne(full, join(dst, relative(src, full)))
+              count++
             }
-            let size = 0
-            try {
-              size = statSync(sp).size
-            } catch {
-              continue
-            }
-            if (size > MAX_COPY_BYTES || total + size > MAX_SNAPSHOT_BYTES) {
-              budgetHit = true
-              continue
-            }
-            const t = join(target, sp.slice(src.length + 1))
-            mkdirSync(dirname(t), { recursive: true })
-            copyFileSync(sp, t)
-            total += size
-            count++
           }
+          walk(src)
+          budgetHit = budgetHit || totalFiles >= MAX_FILES
+          let note = `${src}/ (${count} files)`
+          if (budgetHit) note += " PARTIAL"
+          copied.push(note)
+          if (fileCap || budgetHit) skipped.push({ path: `${src}/`, reason: "cap" })
+        } else {
+          copyOne(src, dst)
         }
-        walk(src)
-        // Hitting the file cap is also a partial snapshot, and the note has to
-        // say so or a truncated restore looks like a complete one.
-        budgetHit = budgetHit || count >= MAX_FILES_PER_SNAPSHOT
-        let note = `${raw}/ (${count} files)`
-        if (recoverable) note += `, ${recoverable} recoverable from git`
-        if (budgetHit) note += " PARTIAL"
-        copied.push(note)
-        if (fileCap || budgetHit) skipped.push(`${raw}/ hit the per-snapshot cap; restore from git instead`)
-      } else {
-        const size = st.size
-        if (size > MAX_COPY_BYTES) {
-          skipped.push(`${raw} (${Math.floor(size / 1048576)}MB, over the per-file limit)`)
-          continue
-        }
-        if (total + size > MAX_SNAPSHOT_BYTES) {
-          skipped.push(`${raw} (${Math.floor(size / 1048576)}MB, would exceed the ${Math.floor(MAX_SNAPSHOT_BYTES / 1048576)}MB snapshot budget)`)
-          continue
-        }
-        copyFileSync(src, join(dest, basename(src)))
-        total += size
-        copied.push(raw)
+      } catch (e) {
+        skipped.push({ path: src, reason: e instanceof Error ? e.constructor.name : "Error" })
       }
-    } catch (e) {
-      skipped.push(`${raw} (${e instanceof Error ? e.constructor.name : "Error"})`)
+    }
+    complete = true
+  } finally {
+    const manifest = {
+      timestamp: stamp,
+      cwd,
+      label,
+      complete,
+      truncated,
+      copied_count: copied.length,
+      skipped,
+      targets: existing,
+      ...meta,
+    }
+    writeFileSync(join(destRoot, "manifest.json"), JSON.stringify(manifest, null, 2))
+  }
+  return destRoot
+}
+
+function patchPaths(patchText: string): string[] {
+  const out: string[] = []
+  const re = /^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm
+  for (const m of patchText.matchAll(re)) {
+    const p = (m[1] ?? m[2] ?? "").trim()
+    if (p) out.push(p)
+  }
+  return out
+}
+
+function handleTool(tool: string, input: any, cwd: string): void {
+  if (tool === "shell") {
+    const cmd = input?.command
+    if (typeof cmd !== "string" || !cmd.trim()) return
+    const shellCwd = typeof input?.workdir === "string" && input.workdir
+      ? resolveTarget(input.workdir, cwd)
+      : cwd
+    const { targets, label } = collectTargets(cmd, shellCwd)
+    if (targets.length) backupTargets(targets, shellCwd, label, { tool, command: cmd })
+    return
+  }
+  if (tool === "write" || tool === "edit" || tool === "patch") {
+    const rawPaths = tool === "patch"
+      ? (typeof input?.patchText === "string" ? patchPaths(input.patchText) : [])
+      : [input?.path ?? input?.filePath].filter((p: unknown): p is string => typeof p === "string" && Boolean(p))
+    const targets = rawPaths.map((p) => resolveTarget(p, cwd)).filter(lexists)
+    if (targets.length) {
+      const unique = [...new Set(targets)]
+      backupTargets(unique, cwd, tool, { tool })
     }
   }
-  return { copied, skipped, total }
 }
-
-function timestamp(): string {
-  const d = new Date()
-  const p = (n: number) => String(n).padStart(2, "0")
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
-}
-
-export function snapshot(pairs: Target[], label: string, cwd: string): string {
-  const stamp = timestamp()
-  const slug = label.replace(/[^a-zA-Z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "") || "op"
-  let dest = join(BACKUP_ROOT, `${stamp}-${slug}`)
-  let n = 1
-  while (existsSync(dest)) dest = join(BACKUP_ROOT, `${stamp}-${slug}-${++n}`)
-  mkdirSync(dest, { recursive: true })
-
-  const root = git(["rev-parse", "--show-toplevel"], cwd)
-  if (root) {
-    const head = (git(["rev-parse", "HEAD"], cwd) ?? "").trim()
-    const branch = (git(["rev-parse", "--abbrev-ref", "HEAD"], cwd) ?? "").trim()
-    const status = git(["status", "--porcelain"], cwd) ?? ""
-    writeFileSync(
-      join(dest, "GIT_STATE.txt"),
-      `repo: ${root.trim()}\nbranch: ${branch}\nhead: ${head}\n\nstatus --porcelain at backup time:\n${status}\n\nUntracked/modified files are copied into this snapshot.\n`,
-    )
-  }
-
-  const { copied, skipped, total } = copyInto(pairs, dest)
-  writeFileSync(
-    join(dest, "MANIFEST.txt"),
-    `created: ${stamp}\nlabel: ${label}\ncwd: ${cwd}\ncopied: ${copied.join(", ") || "-"}\nskipped: ${skipped.join("; ") || "-"}\nbytes: ${total}\n`,
-  )
-
-  const note = [
-    `Pre-run backup: ${dest}`,
-    `trigger: ${label}`,
-    `saved: ${copied.join(", ") || "nothing"}`,
-  ]
-  if (skipped.length) note.push(`not saved: ${skipped.join("; ")}`)
-  if (existsSync(join(dest, "GIT_STATE.txt"))) note.push("GIT_STATE.txt records branch/HEAD/status for restore.")
-  note.push("If this command was wrong, restore from the snapshot before continuing.")
-  note.push(`Snapshots are ephemeral (${BACKUP_ROOT}); this one may not survive a few days.`)
-  return note.join("\n")
-}
-
-// -------------------------------------------------------------------- decision
-
-export type SnapshotDecision = { deny?: string; note?: string }
-
-/** The snapshot half of the decision. Never throws except `Denied`. */
-export function evaluateSnapshot(command: string, cwd: string): SnapshotDecision {
-  if (!command.trim()) return {}
-
-  // The recoverable-from-git filter below must see the working tree as it is
-  // now. Coverage is memoised per directory for the life of the process, and
-  // resetting inside snapshot() was too late: the filter runs first, so a
-  // leftover cache called modified files "tracked and clean" and skipped their
-  // backup.
-  resetCoverage()
-
-  const { targets, labels } = collectTargets(command, cwd)
-  const needsDirty = targets.some((t) => t.raw === "__GIT_DIRTY__")
-  if (!targets.length && !needsDirty) return {}
-
-  for (const t of targets) {
-    if (t.raw === "__GIT_DIRTY__") continue
-    if (isProtectedSnap(normalize(resolvePathFrom(t.raw, t.cwd))))
-      return { deny: `Refusing to run a destructive command against the agent's own config (${t.raw}). Back it up and edit it with the editor instead.` }
-  }
-
-  let concrete = targets.filter((t) => t.raw !== "__GIT_DIRTY__")
-  if (needsDirty) {
-    const dirtyCwd = targets.find((t) => t.raw === "__GIT_DIRTY__")!.cwd
-    const { files, root } = gitDirtyFiles(dirtyCwd)
-    concrete = concrete.concat(files.map((f) => ({ raw: f, cwd: root })))
-  }
-  if (!concrete.length) return {}
-
-  // Drop what git can restore on its own BEFORE creating anything, so a delete
-  // of only recoverable files leaves no empty snapshot behind.
-  const recoverable: string[] = []
-  const worthCopying = concrete.filter((t) => {
-    if (isRecoverableFromGit(resolvePathFrom(t.raw, t.cwd), t.cwd)) {
-      recoverable.push(t.raw)
-      return false
-    }
-    return true
-  })
-  if (!worthCopying.length) return {}
-
-  let note = snapshot(worthCopying, [...new Set(labels)].sort().join(","), cwd)
-  if (recoverable.length) {
-    note += `\nnot copied, git can restore it (tracked and clean): ${recoverable.join(", ")}`
-  }
-  return { note }
-}
-
-// ------------------------------------------------------------------ file write
-
-/**
- * Copy a file or directory aside next to itself: <path>.bak-<stamp>[-label].
- *
- * Unlike snapshot(), this keeps the copy beside the original instead of in the
- * pruned store, so it survives eviction. That is the whole point: a restore
- * point you have to wonder about is not a restore point. Never overwrites an
- * existing backup; same-second collisions get -2, -3.
- *
- * Returns the new path, or null if the target does not exist.
- */
-export function bakFile(target: string, label = ""): string | null {
-  if (!existsSync(target)) return null
-
-  const slug = label
-    .replace(/[^a-zA-Z0-9]+/g, "-")
-    .slice(0, 40)
-    .replace(/^-+|-+$/g, "")
-
-  const base_ = `${target}.bak-${timestamp()}${slug ? `-${slug}` : ""}`
-  let dest = base_
-  let n = 1
-  while (existsSync(dest)) dest = `${base_}-${++n}`
-
-  cpSync(target, dest, { recursive: true })
-  return dest
-}
-
-/**
- * Snapshot a file before an editor-style tool overwrites it.
- *
- * Pure additions have nothing to lose and are skipped.
- */
-export function guardFileWrite(files: string[], cwd: string, label = "edit"): SnapshotDecision {
-  const paths = files.map((f) => f.trim()).filter(Boolean)
-  if (!paths.length) return {}
-  // An editor targets one known file, so a side-by-side .bak beats a store
-  // snapshot: it sits next to the file, it cannot be pruned away, and it does
-  // not consume the rotating budget.
-  //
-  // No protected-path refusal: an edit is intentional and reversible, and
-  // refusing left the agent's own config as the one file with no restore point.
-  // Destructive commands still deny via the guard plugin.
-  const saved: string[] = []
-  const recoverable: string[] = []
-  for (const p of paths) {
-    const abs = resolvePathFrom(p, cwd)
-    if (!existsSync(abs)) continue
-    // Only untracked or modified files need a copy; a tracked file with no
-    // uncommitted changes is already recoverable with git checkout.
-    if (isRecoverableFromGit(abs, cwd)) {
-      recoverable.push(p)
-      continue
-    }
-    const dest = bakFile(abs, label)
-    if (dest) saved.push(`  ${p} -> ${dest}`)
-  }
-  if (!saved.length && !recoverable.length) return {}
-  const note = [`Side-by-side backup before ${label}:`, ...saved, "If the change was wrong, move the .bak file back."]
-  if (recoverable.length) {
-    note.push(`Skipped, already in git with no uncommitted changes: ${recoverable.join(", ")}`)
-  }
-  return { note: note.join("\n") }
-}
-
-// --------------------------------------------------------------------- plugin
-
-type ToolEvent = {
-  tool: string
-  id: string
-  input?: { command?: string; workdir?: string; path?: string; filePath?: string; file_path?: string }
-  result?: any
-}
-
-// This was a denylist ("anything that is not shell/webfetch/websearch"), which
-// classified `read` as a writer: every read of an existing file left a .bak
-// beside it and showed up as untracked in the repo. Failing toward writing is
-// the wrong direction for an unknown tool, so this is an allowlist plus a
-// shape check. Read tools carry a path and range, never content.
-const WRITE_TOOLS = new Set(["edit", "write", "patch", "apply_patch", "multiedit"])
-const WRITE_INPUT_KEYS = ["content", "newString", "new_string", "oldString", "old_string", "patch", "edits"]
-
-export function isFileWriter(tool: string, input: unknown): boolean {
-  if (WRITE_TOOLS.has(tool)) return true
-  const i = (input ?? {}) as Record<string, unknown>
-  return WRITE_INPUT_KEYS.some((k) => typeof i[k] === "string" && i[k] !== "")
-}
-
-const targetPath = (input: ToolEvent["input"]) => input?.path ?? input?.filePath ?? input?.file_path
 
 export default {
   id: "snapshot",
   async setup(ctx: any) {
-    const pending = new Map<string, string>()
-
-    // Same resolver guard.ts uses: the Location directory, canonicalised.
-    // `process.cwd()` alone is whatever directory the server was launched
-    // from, so a relative target in a shell command resolved against the home
-    // dir and was reported "missing" instead of copied. Resolved per event
-    // rather than captured at setup so a worktree or directory change is
-    // respected instead of silently using a stale root.
     const workspace = (): string => {
       const dir = ctx?.location?.directory ?? ctx?.location?.project?.canonical ?? process.cwd()
       try {
@@ -534,51 +433,12 @@ export default {
       }
     }
 
-    await ctx.tool.hook("execute.before", async (event: ToolEvent) => {
+    await ctx.tool.hook("execute.before", async (event: any) => {
       try {
         if (!event?.tool) return
-        const cwd = event.input?.workdir ?? workspace()
-        let r: SnapshotDecision = {}
-
-        if (event.tool === "shell") {
-          const command = event.input?.command
-          if (!command) return
-          r = evaluateSnapshot(command, cwd)
-        } else if (isFileWriter(event.tool, event.input)) {
-          const path = targetPath(event.input)
-          if (!path) return
-          r = guardFileWrite([path], cwd, event.tool)
-        } else {
-          return
-        }
-
-        if (r.note) pending.set(event.id, r.note)
-        if (r.deny) throw new Denied(r.deny)
-      } catch (e) {
-        if (e instanceof Denied) throw e
-        /* fail open */
-      }
-    })
-
-    await ctx.tool.hook("execute.after", async (event: ToolEvent) => {
-      try {
-        const note = pending.get(event.id)
-        if (!note) return
-        pending.delete(event.id)
-
-        // `content` is what the model reads; `output` is a legacy copy, so
-        // writing there succeeds and shows nothing.
-        const content = event.result?.content
-        if (Array.isArray(content)) {
-          event.result = { ...event.result, content: [{ type: "text", text: note }, ...content] }
-          return
-        }
-        const output = event.result?.output
-        if (output && typeof output.output === "string") {
-          event.result = { ...event.result, output: { ...output, output: `${note}\n\n${output.output}` } }
-        }
-      } catch {
-        /* fail open */
+        handleTool(event.tool, event.input, workspace())
+      } catch (exc) {
+        logError(exc)
       }
     })
   },
