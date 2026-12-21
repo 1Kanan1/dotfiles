@@ -35,8 +35,6 @@ local deferred = {
 vim.pack.add({
   gh("folke/tokyonight.nvim"),
   gh("folke/snacks.nvim"),
-  gh("folke/noice.nvim"),
-  gh("MunifTanjim/nui.nvim"),
   gh("folke/todo-comments.nvim"),
   gh("folke/trouble.nvim"),
   gh("akinsho/bufferline.nvim"),

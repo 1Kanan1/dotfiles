@@ -13,7 +13,6 @@ wk.setup({
       { "<leader>p", group = "plugins" },
       { "<leader>q", group = "quit/session" },
       { "<leader>s", group = "search" },
-      { "<leader>sn", group = "noice" },
       { "<leader>u", group = "ui" },
       { "<leader>x", group = "diagnostics/quickfix" },
       { "[", group = "prev" },

@@ -28,6 +28,12 @@ opt.fillchars = { foldopen = "", foldclose = "", fold = " ", foldsep = " "
 opt.conceallevel = 2
 opt.winborder = "rounded"
 opt.winminwidth = 5
+vim.api.nvim_create_autocmd("UIEnter", {
+  once = true,
+  callback = function()
+    require("vim._core.ui2").enable({ msg = { targets = "msg" } })
+  end,
+})
 
 -- Editing & indentation
 opt.autowrite = true

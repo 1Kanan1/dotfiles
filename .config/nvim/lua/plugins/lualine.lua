@@ -49,22 +49,19 @@ require("lualine").setup({
     },
     lualine_x = {
       {
-        function()
-          return require("noice").api.status.command.get()
-        end,
-        cond = function()
-          return package.loaded["noice"] and require("noice").api.status.command.has()
-        end,
+        "searchcount",
+        maxcount = 999,
+        timeout = 500,
         color = function()
           return { fg = Snacks.util.color("Statement") }
         end,
       },
       {
         function()
-          return require("noice").api.status.mode.get()
+          return "recording @" .. vim.fn.reg_recording()
         end,
         cond = function()
-          return package.loaded["noice"] and require("noice").api.status.mode.has()
+          return vim.fn.reg_recording() ~= ""
         end,
         color = function()
           return { fg = Snacks.util.color("Constant") }
