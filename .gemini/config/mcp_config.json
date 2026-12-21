@@ -1,0 +1,32 @@
+{
+  "mcpServers": {
+    "context7": {
+      "serverUrl": "https://mcp.context7.com/mcp/oauth"
+    },
+    "chrome-devtools": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "chrome-devtools-mcp@latest",
+        "--headless",
+        "--no-usage-statistics",
+        "--isolated",
+        "--viewport=1440x900",
+        "--executablePath=/Users/kanan2003/.chrome-for-testing/chrome/mac_arm-157.0.8103.78/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+      ]
+    },
+    "firecrawl": {
+      "command": "/Users/kanan2003/.cargo/bin/firecrawl-local",
+      "args": ["mcp"],
+      "env": {
+        "FIRECRAWL_CHROME_PATH": "/Users/kanan2003/.chrome-for-testing/chrome/mac_arm-157.0.8103.78/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+      }
+    },
+    "parallel": {
+      "serverUrl": "https://mcp.parallel.ai/mcp?login"
+    },
+    "searchcode": {
+      "serverUrl": "https://api.searchcode.com/v1/mcp"
+    }
+  }
+}

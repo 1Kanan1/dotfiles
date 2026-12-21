@@ -1,0 +1,77 @@
+{
+  "bash-guard": {
+    "enabled": false,
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/bash_guard.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "context-warn": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/context_warn.py",
+        "timeout": 3
+      }
+    ]
+  },
+  "env-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|write_file|edit_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/env_guard.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "read-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/read_guard.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "session-start": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/session_start.py",
+        "timeout": 3
+      }
+    ]
+  },
+  "snapshot": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/snapshot.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

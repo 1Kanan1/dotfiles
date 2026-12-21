@@ -1,0 +1,19 @@
+{
+  "plugins": {
+    "swarm": {
+      "enabled": true
+    }
+  },
+  "sidecars": {
+    "swarm/swarm_board": {
+      "projectId": "9a3f2372-d5e0-42ea-9498-327df170db0d",
+      "resolvedPermissions": {},
+      "schemaVersion": 1
+    }
+  },
+  "userSettings": {
+    "permissionGrantsV2Migrated": true,
+    "remoteControlHostname": "kanans-macbook-air-local-roving-corona",
+    "sandboxEnabledAtV2Migration": true
+  }
+}
