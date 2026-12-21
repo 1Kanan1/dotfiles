@@ -1,0 +1,19 @@
+{
+  "Docker Compose": {
+    "prefix": ["dcomp", "compose"],
+    "description": "Docker Compose service template",
+    "body": [
+      "services:",
+      "  ${1:app}:",
+      "    ${2|image,build|}: ${3:.}",
+      "    ports:",
+      "      - \"${4:8080}:${5:8080}\"",
+      "    environment:",
+      "      ${6:NODE_ENV}: ${7:development}",
+      "    volumes:",
+      "      - ${8:.:/app}",
+      "    restart: ${9|unless-stopped,always,on-failure,no|}",
+      "$0"
+    ]
+  }
+}

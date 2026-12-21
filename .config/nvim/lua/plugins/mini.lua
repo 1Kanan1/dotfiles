@@ -1,51 +1,23 @@
-return {
-  "nvim-mini/mini.icons",
-  opts = {
-    directory = {
-      components = { glyph = "󱋣", hl = "MiniIconsGreen" },
-      config = { glyph = "" },
-      icons = { glyph = "󰉏", hl = "MiniIconsBlue" },
-      images = { glyph = "", hl = "MiniIconsBlue" },
-      [".github"] = { glyph = "", hl = "MiniIconsGrey" },
-      [".next"] = { glyph = "", hl = "MiniIconsGrey" },
-    },
-    extension = {
-      db = { glyph = "", hl = "MiniIconsAzure" },
-      ico = { glyph = "", hl = "MiniIconsYellow" },
-      sqlite = { glyph = "", hl = "MiniIconsAzure" },
-      sqlite3 = { glyph = "", hl = "MiniIconsAzure" },
-      ["spec.js"] = { glyph = "󰂓 ", hl = "MiniIconsBlue" },
-      ["spec.ts"] = { glyph = "󰂓 ", hl = "MiniIconsBlue" },
-    },
-    file = {
-      [".eslintrc.js"] = { glyph = "󰱺", hl = "MiniIconsYellow" },
-      [".go-version"] = { glyph = "", hl = "MiniIconsBlue" },
-      [".node-version"] = { glyph = "", hl = "MiniIconsGreen" },
-      [".prettierrc"] = { glyph = "", hl = "MiniIconsPurple" },
-      [".yarnrc.yml"] = { glyph = "", hl = "MiniIconsBlue" },
-      ["bun.lock"] = { glyph = "", hl = "MiniIconsGrey" },
-      ["cypress.config.js"] = { glyph = "", hl = "MiniIconsGreen" },
-      ["cypress.config.ts"] = { glyph = "", hl = "MiniIconsGreen" },
-      ["compose.yml"] = { glyph = "󰡨", hl = "MiniIconsBlue" },
-      ["compose.yaml"] = { glyph = "󰡨", hl = "MiniIconsBlue" },
-      ["docker-compose.yml"] = { glyph = "󰡨", hl = "MiniIconsBlue" },
-      ["docker-compose.yaml"] = { glyph = "󰡨", hl = "MiniIconsBlue" },
-      ["eslint.config.js"] = { glyph = "󰱺", hl = "MiniIconsPurple" },
-      ["eslint.config.mjs"] = { glyph = "󰱺", hl = "MiniIconsPurple" },
-      ["jest.config.js"] = { glyph = "", hl = "MiniIconsPurple" },
-      ["next.config.js"] = { glyph = "", hl = "MiniIconsYellow" },
-      ["next.config.ts"] = { glyph = "", hl = "MiniIconsBlue" },
-      ["package.json"] = { glyph = "", hl = "MiniIconsGreen" },
-      ["postcss.config.js"] = { glyph = "", hl = "MiniIconsRed" },
-      ["postcss.config.mjs"] = { glyph = "", hl = "MiniIconsRed" },
-      ["svelte.config.js"] = { glyph = "", hl = "MiniIconsOrange" },
-      ["tsconfig.build.json"] = { glyph = "", hl = "MiniIconsAzure" },
-      ["tsconfig.json"] = { glyph = "", hl = "MiniIconsAzure" },
-      ["yarn.lock"] = { glyph = "", hl = "MiniIconsBlue" },
-      ["vitest.config.ts"] = { glyph = "", hl = "MiniIconsGreen" },
-    },
-    filetype = {
-      gotmpl = { glyph = "󰟓", hl = "MiniIconsGrey" },
-    },
-  },
-}
+local mini_icons = require("mini.icons")
+mini_icons.setup(require("config.icons"))
+mini_icons.mock_nvim_web_devicons()
+
+vim.api.nvim_create_autocmd({ "BufReadPre", "BufNewFile", "InsertEnter" }, {
+  once = true,
+  callback = function()
+    require("mini.ai").setup({ n_lines = 500 })
+    require("mini.pairs").setup()
+    require("mini.surround").setup({
+      -- Use gs* prefix (LazyVim style) to avoid colliding with flash.nvim on `s`
+      mappings = {
+        add = "gsa",
+        delete = "gsd",
+        find = "gsf",
+        find_left = "gsF",
+        highlight = "gsh",
+        replace = "gsr",
+        update_n_lines = "gsn",
+      },
+    })
+  end,
+})
