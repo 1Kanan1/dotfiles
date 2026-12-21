@@ -1,9 +1,7 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [],
-  "compaction": {
-    "buffer": "30%",
-  },
+  "instructions": ["~/.agents/rules/*.md"],
   "mcp": {
     "servers": {
       "context7": {
@@ -14,14 +12,6 @@
         "type": "remote",
         "url": "https://freehire.me/api/v1/mcp",
         "disabled": true,
-      },
-      "browser": {
-        "type": "local",
-        "command": ["npx", "-y", "agent-browser", "mcp"],
-        "environment": {
-          "AGENT_BROWSER_EXECUTABLE_PATH": "/Users/kanan2003/.chrome-for-testing/chrome/mac_arm-157.0.8103.78/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-          "AGENT_BROWSER_HEADLESS": "true",
-        },
       },
       "chrome-devtools": {
         "type": "local",
@@ -41,13 +31,9 @@
         "type": "remote",
         "url": "https://mcp.firecrawl.dev/v2/mcp-oauth",
       },
-      "tavily": {
+      "parallel": {
         "type": "remote",
-        "url": "https://mcp.tavily.com/mcp/",
-      },
-      "exa": {
-        "type": "remote",
-        "url": "https://mcp.exa.ai/mcp",
+        "url": "https://mcp.parallel.ai/mcp?login",
       },
       "searchcode": {
         "type": "remote",
@@ -79,8 +65,8 @@
       "effect": "allow",
     },
 
-    // Mirrors BOUNDARY_EXTRA_ROOTS in plugins/guard.ts. ~/.config/opencode is
-    // excluded on purpose: it holds guard.ts and this file.
+    // Mirrors BOUNDARY_EXTRA_ROOTS in plugins/bash_guard.ts. ~/.config/opencode is
+    // excluded on purpose: it holds bash_guard.ts and this file.
     {
       "action": "external_directory",
       "resource": "{env:HOME}/.cache/opencode/*",
@@ -93,7 +79,7 @@
     },
   ],
 
-  // Coarse deny patterns; guard.ts handles flag order, nested commands and the
+  // Coarse deny patterns; bash_guard.ts handles flag order, nested commands and the
   // rest of the spelling space. These fire even if the plugin fails open.
   "policies": [
     { "action": "tool.use", "resource": "shell:rm -rf /private*", "effect": "deny" },
@@ -110,7 +96,7 @@
     { "action": "tool.use", "resource": "shell:rm -rf ~*", "effect": "deny" },
 
     // .env is the one hole the boundary cannot cover: it lives inside projects.
-    // guard.ts already handles shell reads; this closes the read/edit tools too.
+    // bash_guard.ts already handles shell reads; this closes the read/edit tools too.
     { "action": "tool.use", "resource": "read:*.env*", "effect": "deny" },
     { "action": "tool.use", "resource": "edit:*.env*", "effect": "deny" },
     { "action": "tool.use", "resource": "read:*.env*.example", "effect": "allow" },
