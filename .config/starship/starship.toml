@@ -6,6 +6,10 @@ palette = "catppuccin_mocha"
 right_format = """$all"""
 command_timeout = 1000
 
+[directory]
+truncation_length = 1
+fish_style_pwd_dir_length = 1
+
 [character]
 vimcmd_symbol = "[N >>>](blue)"
 success_symbol = '[➜](bold green)'
