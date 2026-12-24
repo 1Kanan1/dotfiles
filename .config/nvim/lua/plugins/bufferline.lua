@@ -5,8 +5,10 @@ local function load_bufferline()
   end
   loaded = true
   vim.cmd.packadd("bufferline.nvim")
-  require("bufferline").setup({
+  local bufferline = require("bufferline")
+  bufferline.setup({
     options = {
+      style_preset = bufferline.style_preset.minimal,
       close_command = function(n)
         Snacks.bufdelete(n)
       end,
