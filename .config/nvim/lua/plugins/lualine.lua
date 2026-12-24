@@ -88,6 +88,7 @@ require("lualine").setup({
     lualine_c = {
       {
         "filename",
+        color = "WinBar",
         cond = function()
           return vim.bo.buftype == ""
         end,
@@ -98,6 +99,7 @@ require("lualine").setup({
     lualine_c = {
       {
         "filename",
+        color = "WinBarNC",
         cond = function()
           return vim.bo.buftype == ""
         end,
