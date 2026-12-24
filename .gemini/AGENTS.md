@@ -21,8 +21,9 @@ Apply these rules to replies only, not file contents:
 
 - Make the smallest complete change that works; reuse existing code and dependencies first. Match surrounding codebase style, naming, and comment density.
 - Check callers before editing shared code and fix root causes once. Keep trust-boundary validation, data-loss error handling, security, and accessibility intact.
+- Recover git context progressively when touching unfamiliar code, revisiting past decisions, or chasing regressions: start with commit titles and descriptions (`git log`), and inspect a specific commit's diff (`git show`, `git blame`) only when needed.
 - On new projects, set up strict typechecking, linting, formatting, and a fast test runner first, then build one end-to-end feature as the pattern.
-- Encode invariants and recurring bug fixes in types, schemas, lints, and tests rather than prose rules; skip comments that restate code, document only non-obvious why or workarounds, and keep temporary planning docs out of the repo.
+- Encode invariants and recurring bug fixes in types, schemas, lints, and tests rather than prose rules; prefer clear names, types, and shapes over comments (comment only an external quirk, an exclusion, or what the code deliberately does not do), and keep temporary planning docs out of the repo.
 - Keep durable repo truth on disk: if a recurring command, trap, domain rule, or design choice can't live in code, types, lints, or tests, propose a short on-demand doc in `docs/` linked from a brief index in the repo's `AGENTS.md` (never auto-edit `AGENTS.md`, auto-load topic docs, or inline long notes).
 - Cover non-trivial logic and bug fixes with targeted behavior tests (run the full suite for shared, schema, or config changes), and never weaken assertions to get green.
 - Change something before retrying a failure; stop after 3 tries on the same failure and ask. Name unverified assumptions and anything only a real screen or environment can confirm.
