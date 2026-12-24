@@ -16,3 +16,5 @@ set -gx PKG_CONFIG_PATH "/opt/homebrew/opt/postgresql@16/lib/pkgconfig"
 
 # Bun setup
 set -gx BUN_INSTALL "$HOME/.bun"
+
+set -gx PGDATA "$HOME/pgdata"
