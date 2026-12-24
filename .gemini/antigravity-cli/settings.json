@@ -1,8 +1,10 @@
 {
+  "allowNonWorkspaceAccess": true,
   "altScreenMode": "always",
   "colorScheme": "tokyo night",
   "enableTerminalSandbox": true,
   "model": "Gemini Neon (Medium)",
+  "notifications": true,
   "orchestrator": {
     "planner": "Gemini 4 Neon (Medium)",
     "executor": "Gemini 4 Neon (Low)"
@@ -15,7 +17,8 @@
       "execute_url(*)",
       "read_file(/Users/kanan2003/.cache/agy-backups)",
       "write_file(/Users/kanan2003/.agents)",
-      "write_file(/Users/kanan2003/dotfiles)"
+      "write_file(/Users/kanan2003/dotfiles)",
+      "read_file(/Users/kanan2003/.local/share/mise)"
     ],
     "deny": [
       "command(sudo)",
@@ -78,7 +81,11 @@
     "/Users/kanan2003/Documents/dev-projects/try-tutorials/try-docker",
     "/Users/kanan2003/Documents/dev-projects/try-tutorials/try-ai",
     "/Users/kanan2003/Documents/dev-projects/try-tutorials/try-qa",
-    "/Users/kanan2003/dotfiles/.gemini"
+    "/Users/kanan2003/dotfiles/.gemini",
+    "/Users/kanan2003/Documents/dev-projects/projects/aerocast-2.0",
+    "/Users/kanan2003/Documents/dev-projects/projects/shopify",
+    "/Users/kanan2003/Documents/dev-projects/projects",
+    "/Users/kanan2003/.chrome-for-testing"
   ],
   "verbosity": "low"
 }
