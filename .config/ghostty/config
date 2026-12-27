@@ -1,5 +1,5 @@
 # default
-shell-integration = fish
+shell-integration = zsh
 font-size = 24
 font-family = Hack Nerd Font
 background = 000000

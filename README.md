@@ -18,10 +18,12 @@ This repo sets up my shell, editors, terminal, and a bunch of handy CLI tools.
 │   ├──  lazygit
 │   ├──  nvim
 │   ├──  starship
-│   └──  yazi
+│   ├──  yazi
+│   └──  zsh
 ├── 󰊢 .gitconfig
 ├──  .stow-local-ignore
 ├── 󱁻 .tmux.conf
+├──  .zshenv
 └── 󰂺 README.md
 
 ```
@@ -55,7 +57,9 @@ brew install \
   lazygit                   # TUI for git
   eza                       # modern ls replacement
   tmux                      # terminal multiplexer
-  fish                      # user-friendly shell
+  zsh-autosuggestions       # fish-like autosuggestions for zsh
+  zsh-syntax-highlighting   # fish-like syntax highlighting for zsh
+  zsh-completions           # extra completion definitions for zsh
   neovim                    # text editor
   stow                      # manage dotfiles with symlinks
   starship                  # fancy shell prompt
@@ -85,11 +89,10 @@ Symlink configs into `$HOME`:
 stow .
 ```
 
-### 🐟 Change Default Shell to Fish
+### 🐚 Change Default Shell to Zsh
 
 ```sh
-echo /opt/homebrew/bin/fish | sudo tee -a /etc/shells
-chsh -s /opt/homebrew/bin/fish
+chsh -s /bin/zsh
 ```
 
 ---

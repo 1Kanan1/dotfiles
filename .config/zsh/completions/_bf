@@ -1,0 +1,5 @@
+#compdef bf
+
+local -a branches
+branches=(${(f)"$(git branch --format='%(refname:short)' 2>/dev/null)"})
+_describe 'Git branch' branches
