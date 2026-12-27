@@ -64,6 +64,14 @@ Snacks.setup({
     chunk = { enabled = true },
   },
   input = { enabled = true },
+  lazygit = {
+    config = {
+      os = {
+        edit = 'nvim --server "$NVIM" --remote-send \'<C-\\><C-n>:close<CR>\' && nvim --server "$NVIM" --remote {{filename}}',
+        editAtLine = 'nvim --server "$NVIM" --remote-send \'<C-\\><C-n>:close<CR>\' && nvim --server "$NVIM" --remote {{filename}} && nvim --server "$NVIM" --remote-send \':{{line}}<CR>\'',
+      },
+    },
+  },
   notifier = {
     enabled = true,
     timeout = 3000,

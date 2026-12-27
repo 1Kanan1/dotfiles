@@ -103,6 +103,28 @@ map("n", "<leader>uw", function()
   vim.notify("Wrap: " .. (vim.wo.wrap and "ON" or "OFF"), vim.log.levels.INFO, { title = "UI" })
 end, { desc = "Toggle Wrap" })
 
+-- LSP memory usage
+map("n", "<leader>cL", function()
+  local clients = vim.lsp.get_clients()
+  if #clients == 0 then
+    vim.notify("No active LSP clients", vim.log.levels.INFO, { title = "LSP Memory" })
+    return
+  end
+
+  local lines, total_kb = {}, 0
+  for _, c in ipairs(clients) do
+    local _, r = debug.getupvalue(c.rpc.is_closing, 1)
+    local pid = r and r.transport and r.transport.sysobj and r.transport.sysobj.pid
+    local kb = pid and tonumber(vim.fn.system({ "ps", "-o", "rss=", "-p", tostring(pid) })) or 0
+    total_kb = total_kb + kb
+    lines[#lines + 1] = string.format("%-20s pid=%-7s %6.1f MB", c.name, pid or "-", kb / 1024)
+  end
+  if #clients > 1 then
+    lines[#lines + 1] = string.format("%-20s %-11s %6.1f MB", "Total", "", total_kb / 1024)
+  end
+  vim.notify(table.concat(lines, "\n"), vim.log.levels.INFO, { title = "LSP Memory" })
+end, { desc = "LSP Memory" })
+
 -- Plugin management (vim.pack)
 map("n", "<leader>pu", function()
   vim.pack.update()
