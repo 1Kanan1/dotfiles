@@ -17,6 +17,9 @@ _darcs
 
 .+~          # emacs backup files
 \#.*\#       # emacs autosave files
+\.DS_Store
+\.bak.*
+\.log$
 
 ^/README.*
 ^/LICENSE.*
