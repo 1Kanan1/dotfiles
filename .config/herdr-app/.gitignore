@@ -1,0 +1,19 @@
+# Ignore runtime state, sockets, telemetry, caches, and bundled app files by default
+/*
+!.gitignore
+!keys.json
+!settings.json
+!shared.json
+
+# Track custom layouts (ignore bundled defaults and runtime state)
+!layouts/
+layouts/.state/
+layouts/main.json
+layouts/terminals.json
+layouts/win98.json
+layouts/win98.svg
+
+# Track custom themes (ignore bundled defaults)
+!themes/
+themes/atom-one-dark.json
+themes/win98.json
