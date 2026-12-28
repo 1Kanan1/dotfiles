@@ -24,6 +24,9 @@
     },
     "searchcode": {
       "serverUrl": "https://api.searchcode.com/v1/mcp"
+    },
+    "dokploy": {
+      "serverUrl": "https://dokploy.khasanzade.dynv6.net/api/mcp"
     }
   }
 }
