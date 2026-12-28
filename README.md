@@ -60,6 +60,7 @@ brew install \
   zsh-autosuggestions       # fish-like autosuggestions for zsh
   zsh-syntax-highlighting   # fish-like syntax highlighting for zsh
   zsh-completions           # extra completion definitions for zsh
+  fzf-tab                   # interactive fzf tab completion menu for zsh
   neovim                    # text editor
   stow                      # manage dotfiles with symlinks
   starship                  # fancy shell prompt
