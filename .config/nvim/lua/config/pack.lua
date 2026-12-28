@@ -22,6 +22,7 @@ local deferred = {
   ["bufferline.nvim"] = true,
   ["friendly-snippets"] = true,
   ["conform.nvim"] = true,
+  ["diffview-plus.nvim"] = true,
   ["gitsigns.nvim"] = true,
   ["markview.nvim"] = true,
   ["mason.nvim"] = true,
@@ -52,6 +53,7 @@ vim.pack.add({
   gh("b0o/SchemaStore.nvim"),
   gh("stevearc/conform.nvim"),
   gh("lewis6991/gitsigns.nvim"),
+  gh("dlyongemallo/diffview-plus.nvim"),
   gh("mason-org/mason.nvim"),
   gh("OXY2DEV/markview.nvim"),
 }, {
