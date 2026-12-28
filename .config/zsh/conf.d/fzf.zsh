@@ -12,6 +12,9 @@ export FZF_CTRL_T_OPTS="
       echo \"Not a valid file or directory\"
     fi'"
 
+# Disable Esc+c / Alt-C fzf cd widget so Esc never triggers fzf
+export FZF_ALT_C_COMMAND=""
+
 if (( $+commands[fzf] )); then
   source <(fzf --zsh)
 
@@ -120,38 +123,6 @@ if (( $+commands[fzf] )); then
     if [[ -n "$selected" ]]; then
       LBUFFER="${_fzf_before}${selected}"
     fi
-    zle reset-prompt
-    return $ret
-  }
-
-  # Path-aware ALT-C: start fzf in the longest existing dir of the current token
-  fzf-cd-widget() {
-    setopt localoptions pipefail no_aliases 2>/dev/null
-    local _fzf_before _fzf_prefix _fzf_dir _fzf_query
-    __fzf_parse_lbuffer
-
-    local fzf_opts
-    fzf_opts=$(__fzf_defaults "--reverse --walker=dir,follow,hidden --scheme=path" "${FZF_ALT_C_OPTS-} +m")
-
-    local dir
-    if [[ -n "${FZF_ALT_C_COMMAND:-}" ]]; then
-      dir="$(FZF_DEFAULT_COMMAND="$FZF_ALT_C_COMMAND" FZF_DEFAULT_OPTS="$fzf_opts" FZF_DEFAULT_OPTS_FILE='' $(__fzfcmd) --query="$_fzf_query" < /dev/tty)"
-    else
-      dir="$(FZF_DEFAULT_COMMAND='' FZF_DEFAULT_OPTS="$fzf_opts" FZF_DEFAULT_OPTS_FILE='' $(__fzfcmd) --walker-root="$_fzf_dir" --query="$_fzf_query" < /dev/tty)"
-    fi
-
-    if [[ -z "$dir" ]]; then
-      zle redisplay
-      return 0
-    fi
-
-    dir=$(builtin cd -q >/dev/null -- "$dir" && echo "$PWD" || echo "$dir")
-    LBUFFER="${_fzf_before}${_fzf_prefix}"
-    zle push-line
-    BUFFER="builtin cd -- ${(q)dir}"
-    zle accept-line
-    local ret=$?
-    unset dir
     zle reset-prompt
     return $ret
   }
