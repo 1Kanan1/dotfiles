@@ -57,6 +57,7 @@ Snacks.setup({
     },
   },
   explorer = { enabled = true },
+  gitbrowse = { enabled = true },
   image = { enabled = true },
   indent = {
     enabled = true,
@@ -160,18 +161,90 @@ end, { desc = "Recent (cwd)" })
 map("n", "<leader>gg", function()
   Snacks.lazygit()
 end, { desc = "Lazygit" })
-map("n", "<leader>gd", function()
-  Snacks.picker.git_diff()
-end, { desc = "Git Diff (hunks)" })
-map("n", "<leader>gD", function()
-  Snacks.picker.git_diff({ base = "origin", group = true })
-end, { desc = "Git Diff (origin)" })
+map("n", "<leader>gb", function()
+  Snacks.picker.git_branches({
+    actions = {
+      diffview = function(picker, item)
+        if not item then
+          return
+        end
+        local ref = (item.branch and item.branch:gsub("^remotes/", "")) or item.commit
+        if not ref then
+          return
+        end
+        picker:close()
+        vim.schedule(function()
+          vim.cmd("DiffviewOpen --merge-base " .. vim.fn.fnameescape(ref))
+        end)
+      end,
+    },
+    win = {
+      input = {
+        keys = {
+          ["<c-o>"] = { "diffview", mode = { "n", "i" }, desc = "Diffview Current vs Branch" },
+        },
+      },
+      list = {
+        keys = {
+          ["<c-o>"] = { "diffview", desc = "Diffview Current vs Branch" },
+        },
+      },
+    },
+  })
+end, { desc = "Git Branches" })
+map("n", "<leader>gl", function()
+  Snacks.picker.git_log()
+end, { desc = "Git Log" })
+map("n", "<leader>gf", function()
+  Snacks.picker.git_log_file()
+end, { desc = "Git Log File" })
+map("n", "<leader>gL", function()
+  Snacks.picker.git_log_line()
+end, { desc = "Git Log Line" })
 map("n", "<leader>gs", function()
   Snacks.picker.git_status()
 end, { desc = "Git Status" })
 map("n", "<leader>gS", function()
   Snacks.picker.git_stash()
 end, { desc = "Git Stash" })
+map({ "n", "x" }, "<leader>gB", function()
+  Snacks.gitbrowse()
+end, { desc = "Git Browse" })
+map({ "n", "x" }, "<leader>gY", function()
+  Snacks.gitbrowse({
+    open = function(url)
+      vim.fn.setreg("+", url)
+      vim.notify("Copied " .. url, vim.log.levels.INFO, { title = "Git" })
+    end,
+  })
+end, { desc = "Copy Git URL" })
+
+-- Git Hunks (<leader>gh)
+local function git_base_ref(root)
+  for _, ref in ipairs({ "origin/HEAD", "@{upstream}", "origin/main", "origin/master" }) do
+    local res = vim.system({ "git", "-C", root, "merge-base", ref, "HEAD" }):wait()
+    if res.code == 0 then
+      return ref
+    end
+  end
+end
+
+map("n", "<leader>ghd", function()
+  Snacks.picker.git_diff()
+end, { desc = "Git Diff Hunks" })
+map("n", "<leader>ghD", function()
+  local root = Snacks.git.get_root()
+  if not root then
+    vim.notify("Not inside a git repository", vim.log.levels.WARN, { title = "Git" })
+    return
+  end
+  local base = git_base_ref(root)
+  if not base then
+    vim.notify("No origin or upstream base branch found", vim.log.levels.WARN, { title = "Git" })
+    return
+  end
+  Snacks.picker.git_diff({ cwd = root, base = base, group = true })
+end, { desc = "Git Diff Origin" })
 
 -- Search (<leader>s)
 map("n", '<leader>s"', function()
