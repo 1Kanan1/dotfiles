@@ -26,8 +26,6 @@ local function load_bufferline()
       end,
       offsets = {
         { filetype = "snacks_layout_box" },
-        { filetype = "DiffviewFiles", text = "Diffview", highlight = "Directory" },
-        { filetype = "DiffviewFileHistory", text = "Diffview History", highlight = "Directory" },
       },
       custom_filter = function(buf_number)
         return not vim.b[buf_number].diffview_ephemeral

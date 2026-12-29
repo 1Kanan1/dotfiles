@@ -95,6 +95,12 @@ local function load_diffview()
   require("diffview").setup({
     enhanced_diff_hl = true,
     clean_up_buffers = true,
+    file_panel = {
+      win_config = {
+        position = "bottom",
+        height = 16,
+      },
+    },
     hooks = {
       diff_buf_win_enter = function(bufnr)
         if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
@@ -169,8 +175,8 @@ local function current_git_branch()
 end
 
 local map = vim.keymap.set
-map("n", "<leader>gd", diffview_cmd("DiffviewToggle"), { desc = "Diffview Toggle" })
-map("n", "<leader>gD", diffview_cmd("DiffviewFileHistory %"), { desc = "Diffview File History" })
+map("n", "<leader>gd", diffview_cmd("DiffviewFileHistory %"), { desc = "Diffview File History" })
+map("n", "<leader>gD", diffview_cmd("DiffviewToggle"), { desc = "Diffview Toggle" })
 map("n", "<leader>gH", diffview_cmd("DiffviewFileHistory"), { desc = "Diffview Repo History" })
 map("n", "<leader>gm", function()
   local cur = current_git_branch()
@@ -197,7 +203,7 @@ map("n", "<leader>gm", function()
     end,
   })
 end, { desc = "Diffview Current vs Branch" })
-map("x", "<leader>gD", function()
+map("x", "<leader>gd", function()
   load_diffview()
   local start_line = vim.fn.line("v")
   local end_line = vim.fn.line(".")
