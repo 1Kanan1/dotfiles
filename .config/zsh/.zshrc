@@ -146,33 +146,95 @@ if (( $+commands[atuin] )); then
     fi
   }
 
-  _zsh_autosuggest_strategy_atuin() {
-    emulate -L zsh
-    typeset -g suggestion
-    [[ -n "$1" ]] || return
+  if (( $+commands[sqlite3] )) && [[ -r "${XDG_CONFIG_HOME:-$HOME/.config}/atuin/.history.db" ]]; then
+    zmodload -F zsh/stat b:zstat
+    autoload -Uz add-zsh-hook
 
-    local -a matches=()
-    local item
-    while IFS= read -r -d '' item; do
-      matches+=("$item")
-    done < <(atuin search --limit 15 --cmd-only --print0 --search-mode prefix -- "$1" 2>/dev/null)
+    typeset -ga _atuin_hist=()
+    typeset -g _atuin_db="${XDG_CONFIG_HOME:-$HOME/.config}/atuin/.history.db"
+    typeset -g _atuin_mtime=""
 
-    # Atuin outputs newest last; walk backwards and pick first valid longer match
-    local i
-    for (( i = ${#matches}; i >= 1; i-- )); do
-      [[ "${matches[i]}" == "$1" ]] && continue
-      if _zsh_autosuggest_path_valid "${matches[i]}"; then
-        suggestion="${matches[i]}"
-        return 0
-      fi
-    done
-    unset suggestion
-  }
+    _atuin_db_stamp() {
+      emulate -L zsh
+      local -a s1 s2
+      zstat -A s1 +mtime "$_atuin_db" 2>/dev/null
+      zstat -A s2 +mtime "${_atuin_db}-wal" 2>/dev/null
+      REPLY="${s1[1]:-0}:${s2[1]:-0}"
+    }
+
+    _atuin_hist_refresh() {
+      emulate -L zsh
+      local REPLY
+      _atuin_db_stamp
+      [[ "$REPLY" == "$_atuin_mtime" ]] && return
+      local raw
+      raw=$(sqlite3 -readonly -cmd ".timeout 200" -list -newline $'\x1e' "$_atuin_db" \
+        "SELECT command FROM history WHERE deleted_at IS NULL GROUP BY command ORDER BY MAX(timestamp) DESC;" 2>/dev/null) || return
+      [[ -n "$raw" ]] || return
+      _atuin_mtime="$REPLY"
+      _atuin_hist=(${(ps:\x1e:)raw})
+    }
+
+    _atuin_hist_preexec() {
+      emulate -L zsh
+      [[ -n "$1" && "$1" != " "* ]] || return
+      local pat="${(b)1}"
+      _atuin_hist=("$1" "${(@)_atuin_hist:#${~pat}}")
+    }
+
+    add-zsh-hook precmd _atuin_hist_refresh
+    add-zsh-hook preexec _atuin_hist_preexec
+    _atuin_hist_refresh
+
+    _zsh_autosuggest_strategy_atuin() {
+      emulate -L zsh
+      typeset -g suggestion
+      [[ -n "$1" ]] || return
+
+      local pat="${(b)1}?*"
+      local -a matches=(${(M)_atuin_hist:#${~pat}})
+      local m
+      for m in "${matches[@]}"; do
+        if _zsh_autosuggest_path_valid "$m"; then
+          suggestion="$m"
+          return 0
+        fi
+      done
+      unset suggestion
+    }
+  else
+    _zsh_autosuggest_strategy_atuin() {
+      emulate -L zsh
+      typeset -g suggestion
+      [[ -n "$1" ]] || return
+
+      local -a matches=()
+      local item
+      while IFS= read -r -d '' item; do
+        matches+=("$item")
+      done < <(atuin search --limit 15 --cmd-only --print0 --search-mode prefix -- "$1" 2>/dev/null)
+
+      # Atuin outputs newest last; walk backwards and pick first valid longer match
+      local i
+      for (( i = ${#matches}; i >= 1; i-- )); do
+        [[ "${matches[i]}" == "$1" ]] && continue
+        if _zsh_autosuggest_path_valid "${matches[i]}"; then
+          suggestion="${matches[i]}"
+          return 0
+        fi
+      done
+      unset suggestion
+    }
+  fi
   ZSH_AUTOSUGGEST_STRATEGY=(atuin)
 fi
 
 [[ -n "$_brew_prefix" && -r "$_brew_prefix/share/zsh-autosuggestions/zsh-autosuggestions.zsh" ]] && \
   source "$_brew_prefix/share/zsh-autosuggestions/zsh-autosuggestions.zsh"
+
+# Must unset after sourcing (zsh-autosuggestions checks ${+ZSH_AUTOSUGGEST_USE_ASYNC});
+# in-memory lookups take <1ms, so sync mode avoids per-keystroke subshell forks.
+(( $+functions[_atuin_hist_refresh] )) && unset ZSH_AUTOSUGGEST_USE_ASYNC
 
 if (( $+ZSH_AUTOSUGGEST_CLEAR_WIDGETS )); then
   ZSH_AUTOSUGGEST_CLEAR_WIDGETS+=(fzf-tab-complete)
