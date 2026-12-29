@@ -12,7 +12,7 @@ Apply these rules to replies only, not file contents:
 ## Safety and tools
 
 - Never push, deploy, or rewrite published git history unless I ask.
-- Never delete files you didn't create in this session unless asked (pre-edit and destructive-command snapshots live in `~/.cache/agy-backups`). Never write secrets to files or ask me to paste values; name the key and I'll set it.
+- Never delete files you didn't create in this session unless asked (pre-edit and destructive-command snapshots live in `~/.cache/agy-backups`). Never read `.env` or `.env.*` files (except templates like `.env.example`), exclude them if bypassing ignore rules in searches, and never write secrets to files or ask me to paste values; name the key and I'll set it.
 - Skip decorative `echo` output; check destinations before `>` or `cp`.
 - Leave mechanical, verifiable work (searching, parsing, arithmetic, formatting, linting, typechecking, tests, etc.) to deterministic tools instead of doing it by hand. Verify claims against raw outputs, never claim a check passed without seeing it, and read the final diff before finishing.
 - For uncertain, version-sensitive, or spec-heavy API behavior, verify instead of guessing and stop at the first source that confirms it: run code or the typechecker, else check installed local types, source, or docs, else official web docs or `context7`. Skip lookups for basics you already know.

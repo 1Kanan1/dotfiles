@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: .env guard, .git write guard, git force-push deny, and publish/deploy prompts."""
+"""PreToolUse hook: .env force_ask guard, .git write guard, git force-push deny, and publish/deploy prompts."""
+
+from __future__ import annotations
 
 import json
 import os
@@ -8,260 +10,193 @@ import shlex
 import sys
 
 REDIRECT_RE = re.compile(r"(?:&>>|&>|>>|<<|<>|>\||>&|>|<)")
-SEGMENT_RE = re.compile(r"\s*(?:&&|\|\||;|\||\n)\s*")
 SUBSHELL_RE = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
 ENV_WILDCARD_RE = re.compile(r"(?:^|/)\.env\*")
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"}
-WRAPPERS = {"env", "command", "exec", "nohup", "time"}
-SEARCH_BINS = {"rg", "grep", "egrep", "fgrep", "ag"}
+WRAPPERS = {"env", "command", "exec", "nohup", "time", "nice"}
+EXCLUDE_FLAGS = {"--exclude", "-E", "--glob-not", "-G"}
+STAGE_SEPS = {"&&", "||", ";", "|", "(", ")", "\n"}
+ALLOWED_ENV_SUFFIXES = (".example", ".sample", ".template")
+PRIORITY = {"allow": 0, "ask": 1, "force_ask": 2, "deny": 3}
 
-GIT_VALUE_FLAGS = {
-    "-C", "-c", "--git-dir", "--work-tree",
-    "--namespace", "--exec-path", "--config-env",
-}
-
+GIT_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
 PUBLISH_SUBCOMMANDS: dict[str, set[str]] = {
     "npm": {"publish", "unpublish", "dist-tag", "owner"},
     "pnpm": {"publish", "unpublish", "deploy"},
     "bun": {"publish", "unpublish"},
-    "yarn": {"publish", "unpublish"},
     "cargo": {"publish", "yank"},
     "deno": {"publish"},
     "uv": {"publish"},
-    "poetry": {"publish"},
-    "twine": {"upload"},
-    "gcloud": {"deploy"},
-    "vercel": {"deploy"},
-    "netlify": {"deploy"},
-    "flyctl": {"deploy"},
-    "fly": {"deploy"},
-    "terraform": {"apply", "destroy"},
-    "pulumi": {"up", "destroy"},
     "kubectl": {"apply", "delete", "drain", "cordon"},
-    "wrangler": {"deploy", "publish"},
+    "terraform": {"apply", "destroy"},
 }
 
-PUBLISH_PAIRS: dict[str, set[str]] = {
-    "gcloud app": {"deploy", "delete"},
-    "gcloud functions": {"deploy", "delete"},
-    "doctl apps": {"create", "delete"},
-    "doctl databases": {"create", "delete"},
-    "aws s3": {"sync", "rm"},
-    "aws ec2": {"terminate-instances"},
-    "heroku": {"run", "destroy"},
-}
+
+def pick_higher(a: tuple[str, str] | None, b: tuple[str, str] | None) -> tuple[str, str] | None:
+    if a is None or b is None:
+        return a or b
+    return a if PRIORITY[a[0]] >= PRIORITY[b[0]] else b
 
 
 def is_protected_env_path(raw: str) -> bool:
-    cleaned = raw.strip().strip("'\"").rstrip("/")
-    name = os.path.basename(cleaned)
-    if not name or name.endswith(".example"):
-        return False
-    return name == ".env" or name.startswith(".env.")
+    name = os.path.basename(raw.strip().strip("'\"").rstrip("/"))
+    return bool(name) and not name.endswith(ALLOWED_ENV_SUFFIXES) and (name == ".env" or name.startswith(".env."))
 
 
 def is_git_internal_path(raw: str) -> bool:
-    parts = os.path.normpath(raw.strip().strip("'\"")).split(os.sep)
-    return ".git" in parts
+    return ".git" in os.path.normpath(raw.strip().strip("'\"")).split(os.sep)
 
 
-def tokenize(cmd: str) -> list[str]:
+def split_stages(cmd: str) -> list[list[str]]:
+    lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
     try:
-        return shlex.split(cmd)
+        tokens = list(lexer)
     except ValueError:
-        return cmd.split()
+        return [cmd.split()]
+    stages: list[list[str]] = []
+    cur: list[str] = []
+    for tok in tokens:
+        if tok in STAGE_SEPS:
+            if cur:
+                stages.append(cur)
+                cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        stages.append(cur)
+    return stages
 
 
-def unwrap_nested(cmd: str) -> list[str]:
-    nested: list[str] = []
-    for m in SUBSHELL_RE.finditer(cmd):
-        inner = m.group(1) or m.group(2)
-        if inner:
-            nested.append(inner)
-
-    for seg in SEGMENT_RE.split(cmd):
-        tokens = tokenize(seg)
-        if not tokens:
+def unwrap_stage(tokens: list[str]) -> tuple[str, list[str], bool]:
+    """Return (prog_basename, args, saw_env)."""
+    i, saw_env = 0, False
+    while i < len(tokens):
+        if ENV_ASSIGN_RE.match(tokens[i]):
+            i += 1
             continue
-        prog = os.path.basename(tokens[0])
-        args = tokens[1:]
-        if prog == "eval" and args:
-            nested.append(" ".join(args))
-        elif prog in SHELLS and "-c" in args:
-            c_idx = args.index("-c")
-            if c_idx + 1 < len(args):
-                nested.append(args[c_idx + 1])
-
-    return nested
+        base = os.path.basename(tokens[i])
+        if base not in WRAPPERS:
+            return base, tokens[i + 1 :], saw_env
+        saw_env |= base == "env"
+        i += 1
+        while i < len(tokens):
+            arg = tokens[i]
+            if arg == "--":
+                i += 1
+                break
+            if (base == "env" and arg in {"-u", "-C", "-S"}) or (base == "nice" and arg == "-n"):
+                i += 2
+            elif arg.startswith("-") or (base == "env" and ENV_ASSIGN_RE.match(arg)):
+                i += 1
+            else:
+                break
+    return "", [], saw_env
 
 
 def git_subcommand(args: list[str]) -> tuple[str, list[str]] | None:
-    """Skip git global flags (-C, -c, etc.) and return (subcommand, rest)."""
     i = 0
     while i < len(args):
         if args[i] in GIT_VALUE_FLAGS:
             i += 2
-            continue
-        if args[i].startswith("-"):
+        elif args[i].startswith("-"):
             i += 1
-            continue
-        return args[i], args[i + 1 :]
-    return None
-
-
-def check_publish(prog: str, args: list[str]) -> str | None:
-    pos_args = [a for a in args if not a.startswith("-")]
-    subs = set(PUBLISH_SUBCOMMANDS.get(prog, ()))
-    for idx, arg in enumerate(pos_args):
-        next_arg = pos_args[idx + 1] if idx + 1 < len(pos_args) else ""
-        for key in (f"{prog} {arg}", f"{prog} {arg} {next_arg}".strip()):
-            subs.update(PUBLISH_PAIRS.get(key, ()))
-    if not subs:
-        return None
-    for arg in pos_args:
-        if arg in subs:
-            return f"`{prog} {arg}` publishes or deploys to a remote and cannot be undone locally."
+        else:
+            return args[i], args[i + 1 :]
     return None
 
 
 def check_shell_command(cmd: str, depth: int = 0) -> tuple[str, str] | None:
-    """Return ('deny' | 'ask', reason) if guarded, else None. Deny takes priority."""
+    """Return ('deny' | 'force_ask' | 'ask', reason) if guarded, else None."""
     if depth > 3:
         return None
 
-    ask_hit: tuple[str, str] | None = None
+    verdict: tuple[str, str] | None = None
+    stages = split_stages(cmd)
 
-    for inner in unwrap_nested(cmd):
-        res = check_shell_command(inner, depth + 1)
-        if res:
-            if res[0] == "deny":
-                return res
-            ask_hit = ask_hit or res
+    # Recurse into subshells, eval, and `sh -c ...`.
+    nested = [m.group(1) or m.group(2) for m in SUBSHELL_RE.finditer(cmd) if m.group(1) or m.group(2)]
+    for tokens in stages:
+        prog, args, _ = unwrap_stage(tokens)
+        if prog == "eval" and args:
+            nested.append(" ".join(args))
+        elif prog in SHELLS and "-c" in args and (idx := args.index("-c")) + 1 < len(args):
+            nested.append(args[idx + 1])
 
-    for seg in SEGMENT_RE.split(cmd):
-        tokens = tokenize(seg)
-        if not tokens:
-            continue
+    for inner in nested:
+        verdict = pick_higher(verdict, check_shell_command(inner, depth + 1))
+        if verdict and verdict[0] == "deny":
+            return verdict
 
-        # Bare `env` or `printenv` dumps secrets from the environment.
-        first = os.path.basename(tokens[0])
-        if first == "printenv":
-            return ("deny", "Blocked by guard: `printenv` exposes environment secrets.")
-
-        idx = 0
-        saw_env = False
-        while idx < len(tokens) and (
-            ("=" in tokens[idx] and not tokens[idx].startswith("-"))
-            or os.path.basename(tokens[idx]) in WRAPPERS
-        ):
-            if os.path.basename(tokens[idx]) == "env":
-                saw_env = True
-            idx += 1
-        if idx >= len(tokens):
+    for tokens in stages:
+        prog, args, saw_env = unwrap_stage(tokens)
+        if not prog:
             if saw_env:
-                return ("deny", "Blocked by guard: bare `env` exposes environment secrets.")
+                verdict = pick_higher(verdict, ("force_ask", "Bare `env` exposes environment secrets."))
             continue
-
-        prog = os.path.basename(tokens[idx])
-        args = tokens[idx + 1 :]
-
         if prog == "printenv":
-            return ("deny", "Blocked by guard: `printenv` exposes environment secrets.")
+            verdict = pick_higher(verdict, ("force_ask", "`printenv` exposes environment secrets."))
 
-        # 1. Search tools scanning hidden/recursive files without excluding .env*
-        if prog in SEARCH_BINS:
-            excludes_env = any(
-                ".env*" in a and ("exclude" in a or "!" in a) for a in args
-            )
-            if prog in {"grep", "egrep", "fgrep"}:
-                is_recursive = any(
-                    a in {"-r", "-R", "--recursive"}
-                    or (a.startswith("-") and not a.startswith("--") and ("r" in a or "R" in a))
-                    for a in args
-                )
-                if is_recursive and not excludes_env:
-                    return ("deny", "Blocked by guard: recursive grep without --exclude='.env*'.")
-            if prog == "rg":
-                if any(a in {"--hidden", "-."} for a in args) and not excludes_env:
-                    return ("deny", "Blocked by guard: rg --hidden without --glob '!.env*'.")
+        for idx, tok in enumerate(tokens):
+            if idx > 0 and tokens[idx - 1] in EXCLUDE_FLAGS:
+                continue
+            for part in (p.strip() for p in REDIRECT_RE.split(tok) if p.strip()):
+                if ENV_WILDCARD_RE.search(part) and not any(ex in tok for ex in ("exclude", "!")):
+                    verdict = pick_higher(verdict, ("force_ask", f"Wildcard targets .env files ({part})."))
+                elif is_protected_env_path(part):
+                    verdict = pick_higher(verdict, ("force_ask", f"Access to {part} requires approval (templates are auto-allowed)."))
 
-        # 2. Direct .env / .env* token or redirect check
-        for tok in tokens:
-            for part in REDIRECT_RE.split(tok):
-                part = part.strip()
-                if not part:
-                    continue
-                if ENV_WILDCARD_RE.search(part) and not any(
-                    ex in tok for ex in ("exclude", "!")
-                ):
-                    return ("deny", f"Blocked by guard: wildcard targeting .env ({part}).")
-                if is_protected_env_path(part):
-                    return ("deny", f"Blocked by guard: access to {part} is denied (only *.example is allowed).")
+        if prog == "git" and (parsed := git_subcommand(args)):
+            sub, rest = parsed
+            if sub == "push":
+                if any(t in {"--force", "-f"} or t.startswith("+") for t in rest):
+                    return ("deny", "Force push blocked. Use --force-with-lease if genuinely required.")
+                if any(t in {"--delete", "-d"} for t in rest):
+                    return ("deny", "Deleting a remote branch is blocked.")
+                verdict = pick_higher(verdict, ("ask", "`git push` writes to a remote and cannot be undone by snapshots."))
+            elif sub == "reset" and "--hard" in rest:
+                verdict = pick_higher(verdict, ("ask", "`git reset --hard` discards local changes."))
 
-        # 3. Git force-push / remote-delete (deny) and push / reset --hard (ask)
-        if prog == "git":
-            parsed = git_subcommand(args)
-            if parsed:
-                sub, rest = parsed
-                if sub == "push":
-                    if any(t in {"--force", "-f"} for t in rest):
-                        return ("deny", "Force push blocked. Use --force-with-lease if genuinely required.")
-                    if any(t.startswith("+") for t in rest):
-                        return ("deny", "Force push (+refspec) blocked. Use --force-with-lease if genuinely required.")
-                    if any(t in {"--delete", "-d"} for t in rest):
-                        return ("deny", "Deleting a remote branch is blocked.")
-                    ask_hit = ask_hit or ("ask", "`git push` writes to a remote and cannot be undone by snapshots.")
-                elif sub == "reset" and "--hard" in rest:
-                    ask_hit = ask_hit or ("ask", "`git reset --hard` discards local changes.")
+        if subs := PUBLISH_SUBCOMMANDS.get(prog):
+            for arg in (a for a in args if not a.startswith("-")):
+                if arg in subs:
+                    verdict = pick_higher(verdict, ("ask", f"`{prog} {arg}` publishes or deploys to a remote and cannot be undone locally."))
+                    break
 
-        # 4. Remote publish / deploy commands (ask)
-        pub_reason = check_publish(prog, args)
-        if pub_reason:
-            ask_hit = ask_hit or ("ask", pub_reason)
+    return verdict
 
-    return ask_hit
+
+def evaluate_tool_call(tool_call: dict[str, object]) -> dict[str, object]:
+    name = str(tool_call.get("name") or "")
+    args = tool_call.get("args")
+    if not isinstance(args, dict):
+        return {"decision": "allow"}
+
+    if name in {"read_file", "write_file", "edit_file"}:
+        path = next((v for k in ("Path", "TargetFile", "AbsolutePath", "path") if isinstance(v := args.get(k), str) and v), "")
+        if path and name in {"write_file", "edit_file"} and is_git_internal_path(path):
+            return {"decision": "deny", "reason": f"Blocked by guard: writing inside .git ({path}) is denied."}
+        if path and is_protected_env_path(path):
+            return {"decision": "force_ask", "reason": f"{path} is a protected env file (templates are auto-allowed)."}
+
+    if name == "run_command" and isinstance(cmd := args.get("CommandLine"), str) and cmd.strip():
+        if verdict := check_shell_command(cmd):
+            return {"decision": verdict[0], "reason": verdict[1]}
+
+    return {"decision": "allow"}
 
 
 def main() -> None:
     try:
         payload = json.load(sys.stdin)
     except Exception:
-        print(json.dumps({"decision": "allow"}))
+        print('{"decision": "allow"}')
         return
-
-    tool_call = payload.get("toolCall") or {}
-    name = tool_call.get("name", "")
-    args = tool_call.get("args") or {}
-
-    if name in {"read_file", "write_file", "edit_file"}:
-        path = (
-            args.get("Path")
-            or args.get("TargetFile")
-            or args.get("AbsolutePath")
-            or args.get("path")
-            or ""
-        )
-        if path and is_protected_env_path(path):
-            print(json.dumps({
-                "decision": "deny",
-                "reason": f"Blocked by guard: {path} is protected (only *.example is allowed).",
-            }))
-            return
-        if name in {"write_file", "edit_file"} and path and is_git_internal_path(path):
-            print(json.dumps({
-                "decision": "deny",
-                "reason": f"Blocked by guard: writing inside .git ({path}) is denied.",
-            }))
-            return
-
-    if name == "run_command":
-        verdict = check_shell_command(args.get("CommandLine") or "")
-        if verdict:
-            print(json.dumps({"decision": verdict[0], "reason": verdict[1]}))
-            return
-
-    print(json.dumps({"decision": "allow"}))
+    tool_call = payload.get("toolCall")
+    print(json.dumps(evaluate_tool_call(tool_call) if isinstance(tool_call, dict) else {"decision": "allow"}))
 
 
 if __name__ == "__main__":
