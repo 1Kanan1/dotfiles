@@ -3,7 +3,7 @@
   "altScreenMode": "always",
   "colorScheme": "tokyo night",
   "enableTerminalSandbox": true,
-  "model": "Gemini Neon (Medium)",
+  "model": "Gemini Neon (High)",
   "notifications": true,
   "orchestrator": {
     "planner": "Gemini 4 Neon (Medium)",
